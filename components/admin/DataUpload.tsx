@@ -229,6 +229,8 @@ export function DataUpload({ corpId }: { corpId: string }) {
       addLog(`[認証確認] 通信中の法人ID: ${profile?.corporation_id || '無し'} (Props corpId: ${corpId})`);
       // ----------------------------------------
 
+      const failedFiles: string[] = []
+
       for (let i = 0; i < files.length; i++) {
         const file = files[i]
         addLog(`\n⏳ [${i + 1}/${files.length}] ${file.name} を処理中...`)
@@ -328,6 +330,10 @@ export function DataUpload({ corpId }: { corpId: string }) {
               ? DataImporter.transformSheetChurn(rawData, sheetCorpId, clinicIdToName)
               : DataImporter.transformSheetNewPatient(rawData, sheetCorpId, clinicIdToName);
 
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。医院ID列・項目名・月次ヘッダー（年月）の並びをご確認ください。');
+            }
+
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -381,6 +387,22 @@ export function DataUpload({ corpId }: { corpId: string }) {
               ? DataImporter.transformSalesStaff(rawData, salesClinicName, salesCorpId, salesClinicId)
               : DataImporter.transformFujimikaiStaffDaily(rawData, salesClinicName, salesCorpId, salesClinicId);
 
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーに「対象日付」があるか、日付がYYYY/MM/DD形式（ゼロ埋め）かをご確認ください。');
+            }
+
+            // 取り込まれる年月を明示（別の月のファイルを誤って上げた場合に気付けるようにする）
+            const salesMonthCount = new Map<string, number>();
+            for (const r of transformed) {
+              const key = `${r.year}/${String(r.month).padStart(2, '0')}`;
+              salesMonthCount.set(key, (salesMonthCount.get(key) ?? 0) + 1);
+            }
+            const salesMonthSummary = [...salesMonthCount.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([ym, cnt]) => `${ym}: ${cnt}件`)
+              .join(' / ');
+            addLog(`  -> 対象年月: ${salesMonthSummary}`);
+
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -432,6 +454,9 @@ export function DataUpload({ corpId }: { corpId: string }) {
             if (rawData.length < 2) throw new Error('CSVファイルが空か、正しく読み込めませんでした。');
 
             const transformed = DataImporter.transformShinshinkai(rawData, 'TN32FBH8', kpiType);
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーや列の並びをご確認ください。');
+            }
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -583,6 +608,10 @@ export function DataUpload({ corpId }: { corpId: string }) {
               transformed = DataImporter.transformStage(rawData, clinicName, targetCorpId, clinicId);
             }
 
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーや列の並びをご確認ください。');
+            }
+
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -602,12 +631,18 @@ export function DataUpload({ corpId }: { corpId: string }) {
 
         } catch (fileErr: any) {
           console.error(fileErr)
+          failedFiles.push(file.name)
           addLog(`❌ [${i + 1}/${files.length}] エラー (${file.name}): ${fileErr.message}`)
         }
       }
 
-      addLog(`========== すべての処理が終了しました ==========`)
-      alert('すべてのファイルの処理が完了しました。ログを確認してください。')
+      const okCount = files.length - failedFiles.length
+      addLog(`========== すべての処理が終了しました（成功 ${okCount} 件 / 失敗 ${failedFiles.length} 件） ==========`)
+      if (failedFiles.length > 0) {
+        alert(`${files.length} 件中 ${failedFiles.length} 件が取り込めませんでした:\n${failedFiles.join('\n')}\n\n詳細はログを確認してください。`)
+      } else {
+        alert(`すべてのファイル（${okCount} 件）の処理が完了しました。ログを確認してください。`)
+      }
 
     } catch (err: any) {
       console.error(err)
