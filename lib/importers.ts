@@ -66,6 +66,100 @@ const getClinicNameFromMap = (clinicIdToName: Map<string, string>, clinicId: str
   return clinicIdToName.get(clinicId) ?? clinicIdToName.get(String(Number(clinicId))) ?? null;
 };
 
+// ───────────────────────────────────────────────────────────────────────────
+// アップロード前チェック用ユーティリティ (2026-12-06 追加)
+//
+// 背景: レセコン出力を一度Excel等で開いて保存し直したファイルが上がってくると
+//   (a) 文字コードがUTF-8になり、Shift_JIS固定デコードで全ヘッダーが文字化けする
+//       → 「クリニック名 "" に合致する情報が…」等の原因の分かりにくいエラーになる
+//   (b) CSVではなくExcelブック(.xlsx)のまま渡される
+//   (c) ファイル名の年月と中身の年月がズレる（名前だけ直して別月を再出力したケース）
+// という3種類の事故が起きていた。(c) は従来エラーにならず別月のデータを
+// そのまま取り込んでしまうため、入口で弾いて理由を明示する。
+// ───────────────────────────────────────────────────────────────────────────
+
+/** 先頭バイトから推定した実体の形式（拡張子を信用しないための判定） */
+export type SniffedFormat = 'zip-office' | 'ole-office' | 'pdf' | null;
+
+export const SNIFFED_FORMAT_LABEL: Record<Exclude<SniffedFormat, null>, string> = {
+  'zip-office': 'Excelブック等のZIP形式ファイル（.xlsx / .numbers など）',
+  'ole-office': '旧Excelブック形式のファイル（.xls）',
+  'pdf': 'PDFファイル',
+};
+
+/** 先頭8バイトのシグネチャから、CSV(テキスト)以外の形式かどうかを判定する */
+export const sniffFileFormat = async (file: File): Promise<SniffedFormat> => {
+  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  const startsWith = (...sig: number[]) => sig.every((b, i) => head[i] === b);
+  if (startsWith(0x50, 0x4b, 0x03, 0x04)) return 'zip-office'; // "PK\x03\x04" = ZIP
+  if (startsWith(0xd0, 0xcf, 0x11, 0xe0)) return 'ole-office'; // OLE2 複合文書
+  if (startsWith(0x25, 0x50, 0x44, 0x46)) return 'pdf';        // "%PDF"
+  return null;
+};
+
+export type CsvEncoding = 'UTF-8' | 'Shift_JIS';
+
+/**
+ * CSVを文字コード自動判定で読み込む。
+ * UTF-8として厳密に（不正バイト列を許さず）デコードできればUTF-8、
+ * 失敗したらShift_JIS(CP932)とみなす。日本語を含むShift_JISのバイト列は
+ * ほぼ確実にUTF-8として不正になるため、この判定で両者を取り違えない。
+ */
+export const readCsvText = async (file: File): Promise<{ text: string; encoding: CsvEncoding }> => {
+  const buffer = await file.arrayBuffer();
+  try {
+    // fatal: true で不正バイト列を例外にする（既定の置換文字では判定できない）
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer), encoding: 'UTF-8' };
+  } catch {
+    return { text: new TextDecoder('shift_jis').decode(buffer), encoding: 'Shift_JIS' };
+  }
+};
+
+export type YearMonth = { year: number; month: number };
+
+export const formatYearMonth = (ym: YearMonth): string => `${ym.year}年${ym.month}月`;
+
+/**
+ * 文字列から年月を取り出す。ファイル名（例: "891_R8.7月月計表（全Ｄｒ日別）"）と
+ * CSV内の「条件」列（例: "令和 8年 8月 1日〜31日分"）の双方に使う。
+ * 和暦を優先し、次に西暦、最後にYYYYMM連結を見る。
+ */
+export const extractYearMonth = (text: string): YearMonth | null => {
+  if (!text) return null;
+
+  // 和暦: 令和8年8月 / R8.7月 / Ｒ8-7 など（"DR8" などに誤反応しないよう直前の英数字を除外）
+  const wareki = text.match(/(^|[^0-9A-Za-z])(?:令和|[RrＲｒ])\s*(\d{1,2})\s*[年.\-/]\s*(\d{1,2})\s*月?/);
+  if (wareki) {
+    const month = Number(wareki[3]);
+    if (month >= 1 && month <= 12) {
+      return { year: 2018 + Number(wareki[2]), month }; // 令和1年 = 2019年
+    }
+  }
+
+  // 西暦: 2026年8月 / 2026/08 / 2026-8
+  const seireki = text.match(/(20\d{2})\s*[年.\-/]\s*(\d{1,2})\s*月?/);
+  if (seireki) {
+    const month = Number(seireki[2]);
+    if (month >= 1 && month <= 12) return { year: Number(seireki[1]), month };
+  }
+
+  // YYYYMM 連結: 202608（ドクター別集計などのファイル名）
+  const compact = text.match(/(^|[^0-9])(20\d{2})(0[1-9]|1[0-2])([^0-9]|$)/);
+  if (compact) return { year: Number(compact[2]), month: Number(compact[3]) };
+
+  return null;
+};
+
+/** 変換済みレコードに含まれる年月を重複排除し、昇順で返す */
+export const distinctYearMonths = (rows: { year: number; month: number }[]): YearMonth[] => {
+  const seen = new Map<string, YearMonth>();
+  for (const r of rows) {
+    const key = `${r.year}-${r.month}`;
+    if (!seen.has(key)) seen.set(key, { year: r.year, month: r.month });
+  }
+  return [...seen.values()].sort((a, b) => a.year - b.year || a.month - b.month);
+};
+
 export const DataImporter = {
   // ==========================================
   // 既存のメソッド
@@ -136,27 +230,23 @@ export const DataImporter = {
     return Array.from(seen.values());
   },
 
-  parseCSVAsArray: (file: File): Promise<string[][]> => {
-    return new Promise((resolve, reject) => {
-      Papa.parse(file, {
-        header: false,
-        skipEmptyLines: true,
-        complete: (results) => resolve(results.data as string[][]),
-        error: (error) => reject(error),
-      })
-    })
+  // CSV読み込みは UTF-8 / Shift_JIS を自動判定する (2026-12-06)。
+  // 以前は parseCSVAsArray が UTF-8 固定・parseCSVAsArraySJIS が Shift_JIS 固定だったため、
+  // 想定と違う文字コードのファイルが来るとヘッダー名が一致せず列が見つからなくなっていた。
+  // onEncoding で実際に使った文字コードを呼び出し側（ログ表示）へ返す。
+  parseCSVAsArray: async (file: File, onEncoding?: (encoding: CsvEncoding) => void): Promise<string[][]> => {
+    const { text, encoding } = await readCsvText(file);
+    onEncoding?.(encoding);
+    const results = Papa.parse<string[]>(text, { header: false, skipEmptyLines: true });
+    if (results.data.length === 0 && results.errors.length > 0) {
+      throw new Error(`CSVの解析に失敗しました: ${results.errors[0].message}`);
+    }
+    return results.data as string[][];
   },
 
-  parseCSVAsArraySJIS: (file: File): Promise<string[][]> => {
-    return new Promise((resolve, reject) => {
-      Papa.parse(file, {
-        header: false,
-        skipEmptyLines: true,
-        encoding: 'Shift_JIS',
-        complete: (results) => resolve(results.data as string[][]),
-        error: (error) => reject(error),
-      })
-    })
+  /** @deprecated parseCSVAsArray と同じ（文字コード自動判定）。既存の呼び出し互換のために残している */
+  parseCSVAsArraySJIS: (file: File, onEncoding?: (encoding: CsvEncoding) => void): Promise<string[][]> => {
+    return DataImporter.parseCSVAsArray(file, onEncoding);
   },
 
   // Excel(.xlsx/.xls) を parseCSVAsArray と同じ string[][] 形式で読み込むアダプタ。
