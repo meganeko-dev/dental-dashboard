@@ -27,6 +27,8 @@ const DASHBOARD_TABS = [
       { id: 'insurance_avg_price_per_day', label: '保険1日平均単価', unit: '円' },
       { id: 'private_amount', label: '自費売上', unit: '円' },
       { id: 'private_avg_price_per_day', label: '自費1日平均単価', unit: '円' },
+      // 2026-12-06 復活: 物販売上 (自費から分離。医院全体は月計表の雑収入が実体)
+      { id: 'product_amount', label: '物販売上', unit: '円' },
       { id: 'recept_price', label: 'レセプト単価', unit: '円/点' },
       { id: 'recept_count', label: 'レセプト数', unit: '件' },
       { id: 'avg_price', label: '平均単価', unit: '円' },
