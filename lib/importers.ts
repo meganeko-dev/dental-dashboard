@@ -97,6 +97,84 @@ export const sniffFileFormat = async (file: File): Promise<SniffedFormat> => {
   return null;
 };
 
+/** エラーメッセージ用のファイル種別名（filePattern は内部名なので画面には出さない） */
+export const FILE_PATTERN_LABELS: Record<string, string> = {
+  sheet_maintenance: '法人ID_メンテナンス',
+  sheet_churn: '法人ID_離脱',
+  sheet_new_patient: '法人ID_新患',
+  staff_utilization: '稼働率(スタッフ)',
+  dr_revenue: 'ドクター別集計',
+  stats: '月ごとのStats',
+  status: '医院状況',
+  stage: 'ステージ日別状況',
+  patient_list: '患者リスト',
+  sales_clinic: '月計表（全Ｄｒ日別）',
+  sales_staff: '月計表（総括）',
+  sales_staff_daily: '日計表（患者№順）',
+  shinsinkai_recept: '新心会 レセプト数',
+  shinsinkai_insurance: '新心会 保険売上',
+  shinsinkai_private: '新心会 自費売上',
+  shinsinkai_total_sales: '新心会 合計売上',
+  shinsinkai_private_rate: '新心会 自費率',
+};
+
+/** Excelブック(.xlsx/.xls)でも取り込めるパターン。これ以外はCSV専用 */
+export const EXCEL_ALLOWED_PATTERNS = ['staff_utilization', 'stats', 'status', 'stage'];
+
+/**
+ * 拡張子と実体（先頭バイト）からファイル形式を検証する。
+ * 問題があれば利用者向けのエラーメッセージを返し、問題なければ null を返す。
+ */
+export const validateFileFormat = (params: {
+  filePattern: string;
+  fileName: string;
+  sniffed: SniffedFormat;
+}): string | null => {
+  const { filePattern, fileName, sniffed } = params;
+  const label = FILE_PATTERN_LABELS[filePattern] ?? filePattern;
+  const excelAllowed = EXCEL_ALLOWED_PATTERNS.includes(filePattern);
+  // 拡張子は「末尾のドット + 英数字1〜5文字」のみ拡張子とみなす。
+  // ファイル名に "R8.8月" のようなドットが含まれるため、最後のドット以降を
+  // 無条件に拡張子とすると "8月月計表" を拡張子と誤認してしまう。
+  const ext = fileName.match(/\.([A-Za-z0-9]{1,5})$/)?.[1]?.toLowerCase() ?? '';
+  const extLabel = ext ? `.${ext}` : '拡張子なし';
+  const csvHowTo = 'Excelで開いて「ファイル > 名前を付けて保存」からCSV形式を選び、保存し直したファイルをアップロードしてください。';
+
+  // ① 拡張子チェック
+  if (!ext) {
+    return `「${label}」はCSVファイル（.csv）のみ取り込めますが、このファイルには拡張子がありません。`;
+  }
+  if (excelAllowed) {
+    if (!['csv', 'xlsx', 'xls'].includes(ext)) {
+      return `「${label}」はCSV（.csv）またはExcel（.xlsx / .xls）のみ取り込めますが、${extLabel} ファイルがアップロードされました。`;
+    }
+  } else if (ext !== 'csv') {
+    const isExcelExt = ext === 'xlsx' || ext === 'xls';
+    return isExcelExt
+      ? `「${label}」はCSVファイル（.csv）のみ取り込めます。Excelブック（${extLabel}）はそのままでは取り込めません。${csvHowTo}`
+      : `「${label}」はCSVファイル（.csv）のみ取り込めますが、${extLabel} ファイルがアップロードされました。`;
+  }
+
+  // ② 中身チェック（拡張子を書き換えただけのファイルを弾く）
+  if (sniffed) {
+    const sniffedLabel = SNIFFED_FORMAT_LABEL[sniffed];
+    if (sniffed === 'pdf') {
+      return `中身がCSVではありません。このファイルの実体は${sniffedLabel}です。`;
+    }
+    if (!excelAllowed) {
+      return `拡張子は${extLabel}ですが、中身はCSVではなく${sniffedLabel}です。「${label}」はCSVファイルのみ取り込めます。${csvHowTo}`;
+    }
+    if (ext === 'csv') {
+      // Excel可のパターンでも、読み込み方法は拡張子で切り替えるため中身との不一致は弾く
+      return `拡張子（${extLabel}）と中身が一致しません。実体は${sniffedLabel}です。拡張子を .xlsx に直すか、CSV形式で保存し直してください。`;
+    }
+  } else if (ext === 'xlsx' || ext === 'xls') {
+    return `拡張子（${extLabel}）と中身が一致しません。Excelブックではなくテキスト（CSVなど）のようです。拡張子を .csv に直してアップロードしてください。`;
+  }
+
+  return null;
+};
+
 export type CsvEncoding = 'UTF-8' | 'Shift_JIS';
 
 /**

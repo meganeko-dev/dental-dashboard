@@ -187,15 +187,12 @@ import { useState, useMemo } from 'react'
 import {
   DataImporter,
   sniffFileFormat,
-  SNIFFED_FORMAT_LABEL,
+  validateFileFormat,
   extractYearMonth,
   distinctYearMonths,
   formatYearMonth,
 } from '@/lib/importers'
 import { createBrowserClient } from '@supabase/ssr'
-
-// Excelブック(.xlsx/.xls)でも取り込めるパターン。これ以外はCSV専用。
-const EXCEL_ALLOWED_PATTERNS = ['staff_utilization', 'stats', 'status', 'stage']
 
 export function DataUpload({ corpId }: { corpId: string }) {
   const [uploading, setUploading] = useState(false)
@@ -311,38 +308,9 @@ export function DataUpload({ corpId }: { corpId: string }) {
           // ── 入口チェック: ファイル形式 (2026-12-06) ──────────────────────
           // 拡張子と先頭バイトの両方を見て、CSVでないファイル（Excelブック等）を
           // 変換前に弾く。Excelで開いて保存し直したファイルが上がってくるため。
-          const excelAllowed = EXCEL_ALLOWED_PATTERNS.includes(filePattern);
-          const ext = fileName.match(/\.([^.]+)$/)?.[1]?.toLowerCase() ?? '';
-          const extLabel = ext ? `.${ext}` : '拡張子なし';
-          const csvHowTo = 'Excelで開いている場合は「ファイル > 名前を付けて保存」でCSV形式を選び、保存し直したファイルをアップロードしてください。';
-
-          if (!ext) {
-            throw new Error('ファイルの拡張子がありません。CSVファイル（.csv）をアップロードしてください。');
-          }
-          if (excelAllowed) {
-            if (!['csv', 'xlsx', 'xls'].includes(ext)) {
-              throw new Error(`対応していないファイル形式です（${extLabel}）。このファイルはCSV（.csv）またはExcel（.xlsx / .xls）のみ取り込めます。`);
-            }
-          } else if (ext !== 'csv') {
-            throw new Error(`対応していないファイル形式です（${extLabel}）。このファイル（パターン: ${filePattern}）はCSV（.csv）のみ取り込めます。${csvHowTo}`);
-          }
-
           const sniffed = await sniffFileFormat(file);
-          if (sniffed) {
-            const sniffedLabel = SNIFFED_FORMAT_LABEL[sniffed];
-            if (sniffed === 'pdf') {
-              throw new Error(`中身がCSVではありません。このファイルの実体は${sniffedLabel}です。`);
-            }
-            if (!excelAllowed) {
-              throw new Error(`中身がCSVではありません。拡張子は${extLabel}ですが、このファイルの実体は${sniffedLabel}です。${csvHowTo}`);
-            }
-            if (ext === 'csv') {
-              // Excel可のパターンでも、パーサーは拡張子で切り替えるため中身との不一致は弾く
-              throw new Error(`拡張子（${extLabel}）と中身が一致しません。実体は${sniffedLabel}です。拡張子を .xlsx に直すか、CSV形式で保存し直してください。`);
-            }
-          } else if (ext === 'xlsx' || ext === 'xls') {
-            throw new Error(`拡張子（${extLabel}）と中身が一致しません。Excelブックではなくテキスト（CSVなど）のようです。拡張子を .csv に直すか、Excelで開いて .xlsx 形式で保存し直してください。`);
-          }
+          const formatError = validateFileFormat({ filePattern, fileName, sniffed });
+          if (formatError) throw new Error(formatError);
 
           // ── Google Sheets由来CSV: メンテナンス / 離脱 / 新患 ─────────────────────
           if (filePattern === 'sheet_maintenance' || filePattern === 'sheet_churn' || filePattern === 'sheet_new_patient') {
