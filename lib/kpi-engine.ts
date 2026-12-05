@@ -16,8 +16,12 @@ const PATIENT_BREAKDOWN_KPIS = [
 const REVENUE_KPIS = ['保険治療', '自費治療'];
 
 // 💡 新形式売上KPI (FWLRNER6 月計表CSV)
-// 2026-12-06 定義変更: 物販を自費から分離 (自費 = 自費治療のみ / 物販 = 雑収)
-//   医院全体は 月計表（全Ｄｒ日別）の雑収入、個人別は 日計表（患者№順）の物販が物販売上にあたる。
+// 2026-12-06 定義変更 (新美歯科 / FWLRNER6 限定): 物販を自費から分離
+//   自費 = 自費治療_金額 / 物販 = 雑収入_金額 (医院全体) + 物販_金額 (個人別)
+//   他法人は従来どおり雑収を自費に含めるため、物販の内訳を持たない。
+//   法人ごとの出し分けは DB ビュー (summarized_clinic_kpi / summarized_staff_kpi) 側で行っており、
+//   ダッシュボードのカード値は calcFromSummarized(Staff) 経由でそこから読む。
+//   以下の定数と calc() は flexible_kpis を直接集計する旧経路用で、現在カード表示には使われていない。
 const INSURANCE_KPIS  = ['社会保険_金額', '国民健康保険_金額', '保険治療_金額'];
 const PRIVATE_KPIS    = ['自費治療_金額'];
 const PRODUCT_KPIS    = ['雑収入_金額', '物販_金額'];

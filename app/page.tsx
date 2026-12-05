@@ -28,6 +28,7 @@ const DASHBOARD_TABS = [
       { id: 'private_amount', label: '自費売上', unit: '円' },
       { id: 'private_avg_price_per_day', label: '自費1日平均単価', unit: '円' },
       // 2026-12-06 復活: 物販売上 (自費から分離。医院全体は月計表の雑収入が実体)
+      // 新美歯科(FWLRNER6)のみ表示 → FWLRNER6_ONLY_KPI_IDS
       { id: 'product_amount', label: '物販売上', unit: '円' },
       { id: 'recept_price', label: 'レセプト単価', unit: '円/点' },
       { id: 'recept_count', label: 'レセプト数', unit: '件' },
@@ -81,6 +82,10 @@ const DASHBOARD_TABS = [
     ]
   }
 ]
+
+// 2026-12-06 追加: 新美歯科(FWLRNER6)専用のKPIカード。
+// 自費・物販の分離定義は新美歯科のみに適用するため、他法人には物販カードを出さない。
+const FWLRNER6_ONLY_KPI_IDS = new Set(['product_amount'])
 
 const CLINIC_RAW_KPIS = [
   'メンテナンス数',
@@ -555,7 +560,9 @@ export default function Dashboard() {
 
         {/* KPIカード一覧 */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {DASHBOARD_TABS.find(t => t.id === activeTab)?.items.map(kpi => {
+          {DASHBOARD_TABS.find(t => t.id === activeTab)?.items
+            .filter(kpi => !FWLRNER6_ONLY_KPI_IDS.has(kpi.id) || corpId === 'FWLRNER6')
+            .map(kpi => {
             const targetRow   = targetData[0]   || null;
             const prevRow     = prevData[0]      || null;
             const lastYearRow = lastYearData[0]  || null;

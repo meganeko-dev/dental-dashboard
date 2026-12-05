@@ -2,36 +2,43 @@
 
 最終更新: 2026-12-06
 
-## 定義
+## 適用範囲
 
-| 区分 | 医院全体 (segment = `clinic`) | 個人別 (segment = `staff` / `person`) |
+物販を自費から分離する定義は **新美歯科（corporation_id = `FWLRNER6`）のみ** に適用する。
+他法人は従来どおり雑収を自費に含め、物販の内訳を持たない。
+
+| 区分 | 新美歯科 (FWLRNER6) | 他法人 |
 |---|---|---|
-| 保険売上 `insurance_amount` | `社会保険_金額` + `国民健康保険_金額` + `保険売上` | `社会保険_金額` + `国民健康保険_金額` + `保険治療_金額` |
-| 自費売上 `private_amount` | `自費治療_金額` + `自費売上` | `自費治療_金額` |
-| 物販売上 `product_amount` | `雑収入_金額` + `物販_金額` | `雑収入_金額` + `物販_金額` |
-| 売上合計 `total_amount` | 上記3区分の合計（`合計売上` があればそれを優先） | 上記3区分の合計 |
-| 自費率 `private_rate` | `自費率` KPI があればそれを優先、無ければ `private_amount / total_amount` | （カードなし） |
+| 保険売上 `insurance_amount` | 変更なし | 変更なし |
+| 自費売上 `private_amount` | `自費治療_金額` + `自費売上` | `自費治療_金額` + `雑収入_金額` + `自費売上`（従来どおり） |
+| 物販売上 `product_amount` | `雑収入_金額` + `物販_金額` | 常に 0（カード非表示） |
+| 売上合計 `total_amount` | 変更なし | 変更なし |
 
-いずれの行でも **保険 + 自費 + 物販 = 売上合計** が成立する。
+個人別（`summarized_staff_kpi`）も同じ出し分けで、新美歯科は `private_amount` = `自費治療_金額`、
+他法人は `自費治療_金額` + `雑収入_金額` + `物販_金額`。
 
-## 2026-12-06 の変更（新美歯科 / FWLRNER6）
+新美歯科ではいずれの行でも **保険 + 自費 + 物販 = 売上合計** が成立する。
 
-変更前は `自費売上 = 自費治療_金額 + 雑収入_金額 (+ 物販_金額)` で、雑収（物販）が自費に混ざっていた。
-先方確認のうえ以下へ分離した。
+## 2026-12-06 の変更
+
+変更前は全法人共通で `自費売上 = 自費治療_金額 + 雑収入_金額 (+ 物販_金額)` で、雑収（物販）が自費に混ざっていた。
+先方確認のうえ、新美歯科に限り以下へ分離した。
 
 - 自費 = 自費（`自費治療_金額` のみ）
 - 物販 = 雑収（`雑収入_金額` / `物販_金額`）
 
-副作用: **自費率が下がる**（物販分が自費から外れたため）。売上合計は不変。
+副作用: 新美歯科の **自費率が下がる**（物販分が自費から外れたため）。売上合計は不変。
 
 実装箇所:
 
-- DB ビュー `summarized_clinic_kpi` / `summarized_staff_kpi` に `product_amount` 列を追加
-  （Supabase migration: `split_product_amount_from_private_amount`,
-  `split_product_amount_from_private_amount_staff`）
-- `lib/kpi-engine.ts` … `PRIVATE_KPIS` / `PRODUCT_KPIS`、`product_amount` ケース
-- `app/page.tsx` / `app/staff/page.tsx` … 収益性タブに「物販売上」カード
-- `components/admin/RevenueTableView.tsx` … 物販行
+- DB ビュー `summarized_clinic_kpi` / `summarized_staff_kpi` に `product_amount` 列を追加し、
+  `corporation_id = 'FWLRNER6'` のときのみ分離。
+  Supabase migration: `split_product_amount_from_private_amount[_staff]` →
+  `scope_product_amount_split_to_fwlrner6[_staff]`
+- `lib/kpi-engine.ts` … `PRODUCT_KPIS`、`product_amount` ケース
+- `app/page.tsx` / `app/staff/page.tsx` … 収益性タブに「物販売上」カード。
+  `FWLRNER6_ONLY_KPI_IDS` で新美歯科以外では非表示
+- `components/admin/RevenueTableView.tsx` … 物販行（`/table_view` 自体が新美歯科専用）
 
 ## データ取得元（新美歯科）
 
