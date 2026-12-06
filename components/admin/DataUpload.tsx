@@ -184,7 +184,14 @@
 
 'use client'
 import { useState, useMemo } from 'react'
-import { DataImporter } from '@/lib/importers'
+import {
+  DataImporter,
+  sniffFileFormat,
+  validateFileFormat,
+  extractYearMonth,
+  distinctYearMonths,
+  formatYearMonth,
+} from '@/lib/importers'
 import { createBrowserClient } from '@supabase/ssr'
 
 export function DataUpload({ corpId }: { corpId: string }) {
@@ -228,6 +235,8 @@ export function DataUpload({ corpId }: { corpId: string }) {
       addLog(`[認証確認] 通信中のユーザーID: ${session.user.id.substring(0, 8)}...`);
       addLog(`[認証確認] 通信中の法人ID: ${profile?.corporation_id || '無し'} (Props corpId: ${corpId})`);
       // ----------------------------------------
+
+      const failedFiles: string[] = []
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i]
@@ -296,6 +305,13 @@ export function DataUpload({ corpId }: { corpId: string }) {
 
           addLog(`  -> 判定: パターン [${filePattern}] / 抽出クリニックID: [${clinicId}]`);
 
+          // ── 入口チェック: ファイル形式 (2026-12-06) ──────────────────────
+          // 拡張子と先頭バイトの両方を見て、CSVでないファイル（Excelブック等）を
+          // 変換前に弾く。Excelで開いて保存し直したファイルが上がってくるため。
+          const sniffed = await sniffFileFormat(file);
+          const formatError = validateFileFormat({ filePattern, fileName, sniffed });
+          if (formatError) throw new Error(formatError);
+
           // ── Google Sheets由来CSV: メンテナンス / 離脱 / 新患 ─────────────────────
           if (filePattern === 'sheet_maintenance' || filePattern === 'sheet_churn' || filePattern === 'sheet_new_patient') {
             if (!sheetCorpId) {
@@ -328,6 +344,10 @@ export function DataUpload({ corpId }: { corpId: string }) {
               ? DataImporter.transformSheetChurn(rawData, sheetCorpId, clinicIdToName)
               : DataImporter.transformSheetNewPatient(rawData, sheetCorpId, clinicIdToName);
 
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。医院ID列・項目名・月次ヘッダー（年月）の並びをご確認ください。');
+            }
+
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -350,13 +370,19 @@ export function DataUpload({ corpId }: { corpId: string }) {
               throw new Error('このファイル形式（月計表/日計表）は対応していない法人アカウントです。');
             }
 
-            const rawData = await DataImporter.parseCSVAsArraySJIS(file);
+            const rawData = await DataImporter.parseCSVAsArraySJIS(
+              file,
+              (enc) => addLog(`  -> 文字コード判定: ${enc}`)
+            );
             if (rawData.length < 2) throw new Error('CSVファイルが空か、正しく読み込めませんでした。');
 
             // 診療所名 から短いクリニック名を抽出（例: "医療法人　藤美会　新美歯科" → "新美歯科"）
             const headerRow = rawData[0] ?? [];
             const clinicNameColIdx = headerRow.findIndex(h => h?.trim() === '診療所名');
-            const clinicFullName = clinicNameColIdx >= 0 ? (rawData[1]?.[clinicNameColIdx]?.trim() ?? '') : '';
+            if (clinicNameColIdx === -1) {
+              throw new Error(`CSVのヘッダーに「診療所名」列が見つかりません。レセコンから出力した原本（Shift_JIS）をそのままアップロードしてください。読み取れたヘッダー: ${headerRow.slice(0, 8).join(', ')}`);
+            }
+            const clinicFullName = rawData[1]?.[clinicNameColIdx]?.trim() ?? '';
             const extractedClinicName = clinicFullName.split(/[\s　]+/).filter(Boolean).at(-1) ?? clinicFullName;
 
             const { data: salesClinicData, error: salesClinicError } = await supabase
@@ -380,6 +406,57 @@ export function DataUpload({ corpId }: { corpId: string }) {
               : filePattern === 'sales_staff'
               ? DataImporter.transformSalesStaff(rawData, salesClinicName, salesCorpId, salesClinicId)
               : DataImporter.transformFujimikaiStaffDaily(rawData, salesClinicName, salesCorpId, salesClinicId);
+
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーに「対象日付」があるか、日付がYYYY/MM/DD形式（ゼロ埋め）かをご確認ください。');
+            }
+
+            // ── 入口チェック: 年月の整合性 (2026-12-06) ────────────────────
+            // 月計表/日計表は単月ファイル。ファイル名の年月（例: "R8.7月"）と
+            // CSV内の「条件」列（例: "令和 8年 8月 1日〜31日分"）が、実データの
+            // 日付の年月と食い違っていたら、別月のファイルを上げた可能性が高いので弾く。
+            // 実例: ファイル名 R8.7月 / 中身は2026/08/01〜08/31（名前だけ7月だった）
+            const dataMonths = distinctYearMonths(transformed);
+            const conditionIdx = headerRow.findIndex(h => h?.trim() === '条件');
+            const conditionText = conditionIdx >= 0 ? (rawData[1]?.[conditionIdx]?.trim() ?? '') : '';
+            const ymFromFileName = extractYearMonth(fileBaseName);
+            const ymFromCondition = conditionText ? extractYearMonth(conditionText) : null;
+            const dataMonthsLabel = dataMonths.map(formatYearMonth).join('・');
+            const matchesData = (ym: { year: number; month: number }) =>
+              dataMonths.some(d => d.year === ym.year && d.month === ym.month);
+
+            const ymMismatches: string[] = [];
+            if (ymFromFileName && !matchesData(ymFromFileName)) {
+              ymMismatches.push(`ファイル名: ${formatYearMonth(ymFromFileName)}`);
+            }
+            if (ymFromCondition && !matchesData(ymFromCondition)) {
+              ymMismatches.push(`CSV内のタイトル(条件列「${conditionText}」): ${formatYearMonth(ymFromCondition)}`);
+            }
+            if (ymMismatches.length > 0) {
+              throw new Error(
+                `年月が一致しません。${ymMismatches.join(' / ')} に対して、データの日付は ${dataMonthsLabel} です。` +
+                `別の月のファイルがアップロードされている可能性があります。正しい月のファイルをご確認ください` +
+                `（ファイル名が誤っているだけの場合は、ファイル名を中身の年月に合わせてから再アップロードしてください）。`
+              );
+            }
+            if (!ymFromFileName) {
+              addLog(`  -> [注意] ファイル名から年月を判定できませんでした（年月の照合はスキップ / データ: ${dataMonthsLabel}）`);
+            }
+            if (dataMonths.length > 1) {
+              addLog(`  -> [注意] 1つのファイルに複数月のデータが含まれています: ${dataMonthsLabel}`);
+            }
+
+            // 取り込まれる年月を明示（別の月のファイルを誤って上げた場合に気付けるようにする）
+            const salesMonthCount = new Map<string, number>();
+            for (const r of transformed) {
+              const key = `${r.year}/${String(r.month).padStart(2, '0')}`;
+              salesMonthCount.set(key, (salesMonthCount.get(key) ?? 0) + 1);
+            }
+            const salesMonthSummary = [...salesMonthCount.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([ym, cnt]) => `${ym}: ${cnt}件`)
+              .join(' / ');
+            addLog(`  -> 対象年月: ${salesMonthSummary}`);
 
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
@@ -432,6 +509,9 @@ export function DataUpload({ corpId }: { corpId: string }) {
             if (rawData.length < 2) throw new Error('CSVファイルが空か、正しく読み込めませんでした。');
 
             const transformed = DataImporter.transformShinshinkai(rawData, 'TN32FBH8', kpiType);
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーや列の並びをご確認ください。');
+            }
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -519,8 +599,11 @@ export function DataUpload({ corpId }: { corpId: string }) {
               throw new Error(`権限エラー: このデータの法人(${clinicData.corporation_id})は、現在の通信アカウント(${profile?.corporation_id})と一致しません。`);
             }
 
-            // ドクター別集計は Shift_JIS
-            const rawData = await DataImporter.parseCSVAsArraySJIS(file);
+            // ドクター別集計は原則 Shift_JIS（文字コードは自動判定）
+            const rawData = await DataImporter.parseCSVAsArraySJIS(
+              file,
+              (enc) => addLog(`  -> 文字コード判定: ${enc}`)
+            );
             if (rawData.length < 2) throw new Error('CSVが空か、正しく読み込めませんでした。');
 
             const transformed = DataImporter.transformDrRevenue(
@@ -583,6 +666,10 @@ export function DataUpload({ corpId }: { corpId: string }) {
               transformed = DataImporter.transformStage(rawData, clinicName, targetCorpId, clinicId);
             }
 
+            if (transformed.length === 0) {
+              throw new Error('取込対象の行が0件でした。保存を中止します。ヘッダーや列の並びをご確認ください。');
+            }
+
             addLog(`  -> 変換完了: ${transformed.length} 件のレコードを作成。保存を開始します...`);
 
             const chunkSize = 100;
@@ -602,12 +689,18 @@ export function DataUpload({ corpId }: { corpId: string }) {
 
         } catch (fileErr: any) {
           console.error(fileErr)
+          failedFiles.push(file.name)
           addLog(`❌ [${i + 1}/${files.length}] エラー (${file.name}): ${fileErr.message}`)
         }
       }
 
-      addLog(`========== すべての処理が終了しました ==========`)
-      alert('すべてのファイルの処理が完了しました。ログを確認してください。')
+      const okCount = files.length - failedFiles.length
+      addLog(`========== すべての処理が終了しました（成功 ${okCount} 件 / 失敗 ${failedFiles.length} 件） ==========`)
+      if (failedFiles.length > 0) {
+        alert(`${files.length} 件中 ${failedFiles.length} 件が取り込めませんでした:\n${failedFiles.join('\n')}\n\n詳細はログを確認してください。`)
+      } else {
+        alert(`すべてのファイル（${okCount} 件）の処理が完了しました。ログを確認してください。`)
+      }
 
     } catch (err: any) {
       console.error(err)
@@ -638,6 +731,8 @@ export function DataUpload({ corpId }: { corpId: string }) {
               <li>「法人ID_メンテナンス」「法人ID_離脱」「月ごとのStats」「医院状況」「ステージ日別状況」「患者リスト」が混ざっていても自動で判別します。</li>
               <li>「患者リスト」CSVはカルテ番号をサーバ側でハッシュ化し、ClinicIDごとに最新スナップショットのみ保持します（再アップで上書き）。</li>
               <li>途中で1つのファイルがエラーになっても、他のファイルはそのまま処理が続行されます。</li>
+              <li>文字コード（UTF-8 / Shift_JIS）は自動判定します。Excelブック（.xlsx / .xls）を取り込めるのは「月ごとのStats」「医院状況」「日別状況」「稼働率」のみで、それ以外はCSV（.csv）専用です。</li>
+              <li>「月計表」「日計表」は単月ファイルのため、ファイル名の年月（例: R8.8月）と中のデータの日付が食い違う場合はエラーにして取り込みを中止します。</li>
             </ul>
           </div>
         </div>

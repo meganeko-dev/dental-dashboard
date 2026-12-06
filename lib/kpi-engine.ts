@@ -16,9 +16,16 @@ const PATIENT_BREAKDOWN_KPIS = [
 const REVENUE_KPIS = ['保険治療', '自費治療'];
 
 // 💡 新形式売上KPI (FWLRNER6 月計表CSV)
+// 2026-12-06 定義変更 (新美歯科 / FWLRNER6 限定): 物販を自費から分離
+//   自費 = 自費治療_金額 / 物販 = 雑収入_金額 (医院全体) + 物販_金額 (個人別)
+//   他法人は従来どおり雑収を自費に含めるため、物販の内訳を持たない。
+//   法人ごとの出し分けは DB ビュー (summarized_clinic_kpi / summarized_staff_kpi) 側で行っており、
+//   ダッシュボードのカード値は calcFromSummarized(Staff) 経由でそこから読む。
+//   以下の定数と calc() は flexible_kpis を直接集計する旧経路用で、現在カード表示には使われていない。
 const INSURANCE_KPIS  = ['社会保険_金額', '国民健康保険_金額', '保険治療_金額'];
-const PRIVATE_KPIS    = ['自費治療_金額', '雑収入_金額', '物販_金額'];
-const SALES_REVENUE_KPIS = [...INSURANCE_KPIS, ...PRIVATE_KPIS];
+const PRIVATE_KPIS    = ['自費治療_金額'];
+const PRODUCT_KPIS    = ['雑収入_金額', '物販_金額'];
+const SALES_REVENUE_KPIS = [...INSURANCE_KPIS, ...PRIVATE_KPIS, ...PRODUCT_KPIS];
 
 export const KpiEngine = {
   sumValues: (data: any[], kpiNames: string[]) => {
@@ -29,7 +36,7 @@ export const KpiEngine = {
 
   calc: (data: any[], kpiId: string, maintenanceKeys: string[] = []): number => {
     switch (kpiId) {
-      case 'total_amount': { // 売上合計 (旧: 保険治療+自費治療 / 新: 社会保険_金額+国民健康保険_金額+自費治療_金額+雑収入_金額)
+      case 'total_amount': { // 売上合計 (旧: 保険治療+自費治療 / 新: 保険売上+自費売上+物販売上)
         return KpiEngine.sumValues(data, [...REVENUE_KPIS, ...SALES_REVENUE_KPIS]);
       }
 
@@ -49,7 +56,7 @@ export const KpiEngine = {
         return ins_days > 0 ? ins_amount / ins_days : 0;
       }
 
-      case 'private_amount': { // 自費売上 = 自費治療_金額 + 雑収入_金額
+      case 'private_amount': { // 自費売上 = 自費治療_金額
         return KpiEngine.sumValues(data, PRIVATE_KPIS);
       }
 
@@ -57,6 +64,10 @@ export const KpiEngine = {
         const prv_amount = KpiEngine.calc(data, 'private_amount');
         const prv_days = KpiEngine.sumValues(data, ['診療日数', '稼働日数']);
         return prv_days > 0 ? prv_amount / prv_days : 0;
+      }
+
+      case 'product_amount': { // 物販売上 = 雑収入_金額 (医院全体) / 物販_金額 (個人別)
+        return KpiEngine.sumValues(data, PRODUCT_KPIS);
       }
 
       case 'recept_count': { // レセプト数 (旧: レセプト / 新: 社会保険_点数 + 国民健康保険_点数)
@@ -182,6 +193,7 @@ export const KpiEngine = {
       case 'private_amount':            return g('private_amount');
       case 'private_avg_price_per_day':
       case 'avg_private_price_per_day': return g('working_days') > 0 ? g('private_amount') / g('working_days') : 0;
+      case 'product_amount':            return g('product_amount');
       case 'recept_count':              return g('recept_count');
       case 'recept_price':              return g('recept_count') > 0 ? g('total_amount') / g('recept_count') : 0;
       case 'avg_price':                 return g('patients_count') > 0 ? g('total_amount') / g('patients_count') : 0;
@@ -253,6 +265,7 @@ export const KpiEngine = {
       case 'private_amount':                return g('private_amount');
       case 'private_avg_price_per_day':
       case 'avg_private_price_per_day':     return g('working_days') > 0 ? g('private_amount') / g('working_days') : 0;
+      case 'product_amount':                return g('product_amount');
       case 'recept_count':                  return g('recept_count');
       case 'recept_price':                  return g('recept_price');
       case 'avg_price':                     return g('avg_price');

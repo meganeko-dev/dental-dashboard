@@ -9,7 +9,9 @@ const CLINIC_PRODUCT_KPI    = '雑収入_金額'
 
 const STAFF_INSURANCE_KPI = '保険治療_金額'
 const STAFF_PRIVATE_KPI   = '自費治療_金額'
-const STAFF_PRODUCT_KPI   = '物販_金額'
+// 個人別の物販: 日計表（患者№順）由来の 物販_金額 と、月計表（総括）由来の 雑収入_金額。
+// 前者はDH等、後者はDrに付くため同一スタッフに両方現れず、合算しても二重計上にならない。
+const STAFF_PRODUCT_KPIS  = ['物販_金額', '雑収入_金額']
 
 const SUB_CATEGORIES: { key: 'insurance' | 'private' | 'product'; label: string; color: string }[] = [
   { key: 'insurance', label: '保険', color: 'text-blue-600' },
@@ -88,7 +90,7 @@ export function RevenueTableView({ corpId }: { corpId: string }) {
           CLINIC_PRODUCT_KPI,
           STAFF_INSURANCE_KPI,
           STAFF_PRIVATE_KPI,
-          STAFF_PRODUCT_KPI,
+          ...STAFF_PRODUCT_KPIS,
         ])
       setRawRows(data ?? [])
       setLoading(false)
@@ -126,7 +128,7 @@ export function RevenueTableView({ corpId }: { corpId: string }) {
         const row = staffMap.get(staffName)!
         if (r.kpi_name === STAFF_INSURANCE_KPI)      row.byMonth[key].insurance += v
         else if (r.kpi_name === STAFF_PRIVATE_KPI)   row.byMonth[key].private   += v
-        else if (r.kpi_name === STAFF_PRODUCT_KPI)   row.byMonth[key].product   += v
+        else if (STAFF_PRODUCT_KPIS.includes(r.kpi_name)) row.byMonth[key].product += v
       }
     }
 
